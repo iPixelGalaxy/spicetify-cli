@@ -161,7 +161,12 @@ if [ -n "$installed_exe" ]; then
     if [ "$choice" != "N" ] && [ "$choice" != "n" ]; then
         configure_linux_prefs "$installed_exe"
         check_linux_spotify_write_access "$installed_exe"
-        "$installed_exe" update
+        if [ "$(uname -s)" = "Linux" ]; then
+            "$installed_exe" --no-restart update
+            "$installed_exe" restart
+        else
+            "$installed_exe" update
+        fi
         exit 0
     fi
 fi
