@@ -77,11 +77,37 @@ configure_linux_prefs() {
     echo "Spotify prefs file not found. If Spotify is new, open it and sign in, then rerun this installer."
 }
 
+check_linux_spotify_write_access() {
+    if [ "$(uname -s)" != "Linux" ] || is_root; then
+        return 0
+    fi
+
+    spotify_dir=$("$1" config spotify_path)
+    case "$spotify_dir" in
+        '$HOME/'*) spotify_dir="$HOME/${spotify_dir#\$HOME/}" ;;
+        /*) ;;
+        *) return 0 ;;
+    esac
+    spotify_dir=${spotify_dir%/}
+    [ -d "$spotify_dir/Apps" ] || return 0
+
+    # Applying can remove and recreate Apps as well as replace its contents.
+    for dir in "$spotify_dir/Apps" "$spotify_dir"; do
+        if [ ! -w "$dir" ] || [ ! -x "$dir" ]; then
+            echo "Spicetify needs write access to $dir" >&2
+            echo "Follow the instructions for your Spotify package, then rerun this installer as your normal user." >&2
+            echo "https://spicetify.app/docs/getting-started/#linux-specific-setup" >&2
+            return 1
+        fi
+    done
+}
+
 if [ -n "$installed_exe" ]; then
     echo "Spicetify is already installed. Do you want to fix your installation? (Y/n)"
     read -r choice < /dev/tty
     if [ "$choice" != "N" ] && [ "$choice" != "n" ]; then
         configure_linux_prefs "$installed_exe"
+        check_linux_spotify_write_access "$installed_exe"
         "$installed_exe" update
         exit 0
     fi
@@ -214,6 +240,7 @@ if [ "$choice" = "N" ] || [ "$choice" = "n" ]; then
 fi
 
 log "Preparing Spotify for Marketplace installation"
+check_linux_spotify_write_access "$exe"
 "$exe" --no-restart auto
 
 echo "Starting the spicetify Marketplace installation script.."
