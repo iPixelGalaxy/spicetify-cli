@@ -45,23 +45,32 @@ configure_linux_prefs() {
     fi
 
     config_file=$("$1" --config)
-    if [ -f "$config_file" ]; then
-        configured_prefs=$("$1" config prefs_path)
-        # Leave environment variable expansion to the CLI.
-        case "$configured_prefs" in
-            *'$'*) return 0 ;;
-        esac
-        if [ -f "$configured_prefs" ] && [ -r "$configured_prefs" ]; then
-            return 0
-        fi
-    else
-        # Generate the config before querying its auto-detected Spotify path.
+    if [ ! -f "$config_file" ]; then
+        # Generate the config before reading individual settings.
         "$1" config spotify_path >/dev/null
     fi
+    configured_prefs=$("$1" config prefs_path)
+
+    # Leave environment variable expansion to the CLI.
+    case "$configured_prefs" in
+        *'$'*) return 0 ;;
+    esac
 
     configured_spotify=$("$1" config spotify_path)
     native_prefs="${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs"
     flatpak_prefs="$HOME/.var/app/com.spotify.Client/config/spotify/prefs"
+    if [ -f "$configured_prefs" ] && [ -r "$configured_prefs" ]; then
+        # Replace a leftover Flatpak default when only native Spotify is installed.
+        case "$configured_spotify" in
+            */com.spotify.Client/*) return 0 ;;
+        esac
+        if [ "$configured_prefs" != "$flatpak_prefs" ] ||
+            [ ! -d "$configured_spotify/Apps" ] ||
+            { command -v flatpak >/dev/null 2>&1 && flatpak info com.spotify.Client >/dev/null 2>&1; }; then
+            return 0
+        fi
+    fi
+
     case "$configured_spotify" in
         */com.spotify.Client/*) preferred_prefs=$flatpak_prefs ;;
         *) preferred_prefs=$native_prefs ;;
@@ -77,31 +86,34 @@ configure_linux_prefs() {
     echo "Spotify prefs file not found. If Spotify is new, open it and sign in, then rerun this installer."
 }
 
-grant_system_flatpak_write_access() {
-    command -v flatpak >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || return 1
-    flatpak_location=$(flatpak info --system --show-location com.spotify.Client 2>/dev/null) || return 1
-    case "$flatpak_location" in
-        /var/lib/flatpak/app/com.spotify.Client/*) ;;
+grant_spotify_write_access() {
+    command -v sudo >/dev/null 2>&1 || return 1
+    resolved_spotify_dir=$(CDPATH= cd -P "$1" && pwd -P) || return 1
+    [ ! -L "$resolved_spotify_dir/Apps" ] || return 1
+    case "$resolved_spotify_dir" in
+        /usr/share/spotify)
+            owner=$(dpkg-query -S -- "$resolved_spotify_dir/spotify" 2>/dev/null) || return 1
+            [ "$owner" = 'spotify-client: /usr/share/spotify/spotify' ] || return 1
+            ;;
+        /var/lib/flatpak/app/com.spotify.Client/*)
+            flatpak_location=$(flatpak info --system --show-location com.spotify.Client 2>/dev/null) || return 1
+            [ "$resolved_spotify_dir" = "$flatpak_location/files/extra/share/spotify" ] || return 1
+            ;;
         *) return 1 ;;
     esac
 
-    flatpak_spotify_dir="$flatpak_location/files/extra/share/spotify"
-    resolved_spotify_dir=$(CDPATH= cd -P "$1" && pwd -P) || return 1
-    [ "$resolved_spotify_dir" = "$flatpak_spotify_dir" ] || return 1
-    [ ! -L "$flatpak_spotify_dir/Apps" ] || return 1
-
     spotify_group=$(id -gn) || return 1
-    printf 'Use sudo to grant group %s write access to Spotify at %s? [y/N] ' "$spotify_group" "$flatpak_spotify_dir" >&2
+    printf 'Use sudo to grant group %s write access to Spotify at %s? [y/N] ' "$spotify_group" "$resolved_spotify_dir" >&2
     read -r grant_access < /dev/tty || return 1
     case "$grant_access" in
         y|Y|yes|Yes|YES) ;;
         *) return 1 ;;
     esac
 
-    sudo chgrp -hR -- "$spotify_group" "$flatpak_spotify_dir/Apps" &&
-        sudo chmod -R -- g+rwX "$flatpak_spotify_dir/Apps" &&
-        sudo chgrp -- "$spotify_group" "$flatpak_spotify_dir" &&
-        sudo chmod -- g+wx "$flatpak_spotify_dir"
+    sudo chgrp -hR -- "$spotify_group" "$resolved_spotify_dir/Apps" &&
+        sudo chmod -R -- g+rwX "$resolved_spotify_dir/Apps" &&
+        sudo chgrp -- "$spotify_group" "$resolved_spotify_dir" &&
+        sudo chmod -- g+wx "$resolved_spotify_dir"
 }
 
 can_write_spotify_apps() {
@@ -114,7 +126,16 @@ check_linux_spotify_write_access() {
         return 0
     fi
 
+    previous_spotify_dir=$("$1" config spotify_path)
+    # Resolve stale Spotify paths using the same discovery as update and auto.
+    if ! path_output=$("$1" path 2>&1); then
+        printf '%s\n' "$path_output" >&2
+        return 1
+    fi
     spotify_dir=$("$1" config spotify_path)
+    if [ "$spotify_dir" != "$previous_spotify_dir" ]; then
+        configure_linux_prefs "$1"
+    fi
     case "$spotify_dir" in
         '$HOME/'*) spotify_dir="$HOME/${spotify_dir#\$HOME/}" ;;
         /*) ;;
@@ -125,7 +146,7 @@ check_linux_spotify_write_access() {
     can_write_spotify_apps "$spotify_dir" && return 0
 
     echo "Spicetify needs write access to $spotify_dir and its Apps directory." >&2
-    if grant_system_flatpak_write_access "$spotify_dir" && can_write_spotify_apps "$spotify_dir"; then
+    if grant_spotify_write_access "$spotify_dir" && can_write_spotify_apps "$spotify_dir"; then
         return 0
     fi
 
