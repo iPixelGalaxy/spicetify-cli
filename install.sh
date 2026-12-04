@@ -77,6 +77,38 @@ configure_linux_prefs() {
     echo "Spotify prefs file not found. If Spotify is new, open it and sign in, then rerun this installer."
 }
 
+grant_system_flatpak_write_access() {
+    command -v flatpak >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || return 1
+    flatpak_location=$(flatpak info --system --show-location com.spotify.Client 2>/dev/null) || return 1
+    case "$flatpak_location" in
+        /var/lib/flatpak/app/com.spotify.Client/*) ;;
+        *) return 1 ;;
+    esac
+
+    flatpak_spotify_dir="$flatpak_location/files/extra/share/spotify"
+    resolved_spotify_dir=$(CDPATH= cd -P "$1" && pwd -P) || return 1
+    [ "$resolved_spotify_dir" = "$flatpak_spotify_dir" ] || return 1
+    [ ! -L "$flatpak_spotify_dir/Apps" ] || return 1
+
+    spotify_group=$(id -gn) || return 1
+    printf 'Use sudo to grant group %s write access to Spotify at %s? [y/N] ' "$spotify_group" "$flatpak_spotify_dir" >&2
+    read -r grant_access < /dev/tty || return 1
+    case "$grant_access" in
+        y|Y|yes|Yes|YES) ;;
+        *) return 1 ;;
+    esac
+
+    sudo chgrp -hR -- "$spotify_group" "$flatpak_spotify_dir/Apps" &&
+        sudo chmod -R -- g+rwX "$flatpak_spotify_dir/Apps" &&
+        sudo chgrp -- "$spotify_group" "$flatpak_spotify_dir" &&
+        sudo chmod -- g+wx "$flatpak_spotify_dir"
+}
+
+can_write_spotify_apps() {
+    # Applying can remove and recreate Apps as well as replace its contents.
+    [ -w "$1/Apps" ] && [ -x "$1/Apps" ] && [ -w "$1" ] && [ -x "$1" ]
+}
+
 check_linux_spotify_write_access() {
     if [ "$(uname -s)" != "Linux" ] || is_root; then
         return 0
@@ -90,16 +122,16 @@ check_linux_spotify_write_access() {
     esac
     spotify_dir=${spotify_dir%/}
     [ -d "$spotify_dir/Apps" ] || return 0
+    can_write_spotify_apps "$spotify_dir" && return 0
 
-    # Applying can remove and recreate Apps as well as replace its contents.
-    for dir in "$spotify_dir/Apps" "$spotify_dir"; do
-        if [ ! -w "$dir" ] || [ ! -x "$dir" ]; then
-            echo "Spicetify needs write access to $dir" >&2
-            echo "Follow the instructions for your Spotify package, then rerun this installer as your normal user." >&2
-            echo "https://spicetify.app/docs/getting-started/#linux-specific-setup" >&2
-            return 1
-        fi
-    done
+    echo "Spicetify needs write access to $spotify_dir and its Apps directory." >&2
+    if grant_system_flatpak_write_access "$spotify_dir" && can_write_spotify_apps "$spotify_dir"; then
+        return 0
+    fi
+
+    echo "Follow the instructions for your Spotify package, then rerun this installer as your normal user." >&2
+    echo "https://spicetify.app/docs/getting-started/#linux-specific-setup" >&2
+    return 1
 }
 
 if [ -n "$installed_exe" ]; then
