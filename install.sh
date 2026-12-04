@@ -20,10 +20,10 @@ for arg in "$@"; do
 done
 
 is_root() {
-    [ "$(id -u)" -ne 0 ]
+    [ "$(id -u)" -eq 0 ]
 }
 
-if ! is_root && [ "${override_root:-0}" -eq 0 ]; then
+if is_root && [ "${override_root:-0}" -eq 0 ]; then
     echo "The script was ran under sudo or as root. The script will now exit"
     echo "If you hadn't intended to do this, please execute the script without root access to avoid problems with spicetify"
     echo "To override this behavior, pass the '--root' parameter to this script"
@@ -39,10 +39,49 @@ elif command -v spicetify >/dev/null 2>&1; then
     installed_exe=$(command -v spicetify)
 fi
 
+configure_linux_prefs() {
+    if [ "$(uname -s)" != "Linux" ] || is_root; then
+        return 0
+    fi
+
+    config_file=$("$1" --config)
+    if [ -f "$config_file" ]; then
+        configured_prefs=$("$1" config prefs_path)
+        # Leave environment variable expansion to the CLI.
+        case "$configured_prefs" in
+            *'$'*) return 0 ;;
+        esac
+        if [ -f "$configured_prefs" ] && [ -r "$configured_prefs" ]; then
+            return 0
+        fi
+    else
+        # Generate the config before querying its auto-detected Spotify path.
+        "$1" config spotify_path >/dev/null
+    fi
+
+    configured_spotify=$("$1" config spotify_path)
+    native_prefs="${XDG_CONFIG_HOME:-$HOME/.config}/spotify/prefs"
+    flatpak_prefs="$HOME/.var/app/com.spotify.Client/config/spotify/prefs"
+    case "$configured_spotify" in
+        */com.spotify.Client/*) preferred_prefs=$flatpak_prefs ;;
+        *) preferred_prefs=$native_prefs ;;
+    esac
+
+    for prefs in "$preferred_prefs" "$native_prefs" "$HOME/.config/spotify/prefs" "$flatpak_prefs"; do
+        if [ -f "$prefs" ] && [ -r "$prefs" ]; then
+            "$1" config prefs_path "$prefs"
+            return 0
+        fi
+    done
+
+    echo "Spotify prefs file not found. If Spotify is new, open it and sign in, then rerun this installer."
+}
+
 if [ -n "$installed_exe" ]; then
     echo "Spicetify is already installed. Do you want to fix your installation? (Y/n)"
     read -r choice < /dev/tty
     if [ "$choice" != "N" ] && [ "$choice" != "n" ]; then
+        configure_linux_prefs "$installed_exe"
         "$installed_exe" update
         exit 0
     fi
@@ -101,6 +140,8 @@ chmod +x "$exe"
 
 log "REMOVING $tar"
 rm "$tar"
+
+configure_linux_prefs "$exe"
 
 notfound() {
     cat << EOINFO
